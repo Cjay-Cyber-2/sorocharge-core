@@ -164,19 +164,22 @@ async fn main() {
 
     let signer = KeypairSigner::from_secret_seed(&facilitator_seed);
     let pay_to = signer.address().to_string();
+    let requirements = PaymentRequirements::builder()
+        .scheme("exact")
+        .network("stellar:testnet")
+        .amount(amount)
+        .asset(asset)
+        .pay_to(pay_to)
+        .max_timeout_seconds(60)
+        .extra(StellarExtra {
+            are_fees_sponsored: true,
+        })
+        .build()
+        .expect("valid requirements");
+
     let state = Arc::new(AppState {
         rpc: stellar_rpc_client::Client::new(&rpc_url).expect("invalid RPC URL"),
-        requirements: PaymentRequirements {
-            scheme: "exact".to_string(),
-            network: "stellar:testnet".to_string(),
-            amount,
-            asset,
-            pay_to,
-            max_timeout_seconds: 60,
-            extra: StellarExtra {
-                are_fees_sponsored: true,
-            },
-        },
+        requirements,
         resource: ResourceInfo {
             url: format!("http://{bind}/resource"),
             description: Some("local test resource".to_string()),

@@ -48,6 +48,7 @@ fn encode_header_json<T: serde::Serialize>(value: &T) -> Result<String, X402Erro
 /// scheme on Stellar.
 pub struct X402Client {
     http: reqwest::Client,
+    rpc: Option<stellar_rpc_client::Client>,
 }
 
 impl X402Client {
@@ -74,7 +75,25 @@ impl X402Client {
             .map_err(|e| X402Error::HttpClientBuildFailed {
                 reason: e.to_string(),
             })?;
-        Ok(Self { http })
+        Ok(Self { http, rpc: None })
+    }
+
+    /// Builds an x402 client with both an HTTP client and a Stellar RPC client handle
+    /// for fetching the latest ledger directly.
+    pub fn with_rpc(
+        rpc: stellar_rpc_client::Client,
+        request_timeout: std::time::Duration,
+    ) -> Result<Self, X402Error> {
+        let http = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .build()
+            .map_err(|e| X402Error::HttpClientBuildFailed {
+                reason: e.to_string(),
+            })?;
+        Ok(Self {
+            http,
+            rpc: Some(rpc),
+        })
     }
 
     /// Selects the `accepts[]` entry naming the `exact` scheme on the
@@ -181,6 +200,28 @@ impl X402Client {
     /// # }
     /// ```
     pub async fn get_with_payment(
+        &self,
+        url: &str,
+        signer: &dyn Signer,
+        network_passphrase: &str,
+    ) -> Result<reqwest::Response, X402Error> {
+        let current_ledger = if let Some(ref rpc) = self.rpc {
+            rpc.get_latest_ledger()
+                .await
+                .map_err(|e| X402Error::RpcFailed {
+                    reason: e.to_string(),
+                })?
+                .sequence
+        } else {
+            return Err(X402Error::RpcFailed {
+                reason: "no rpc client configured on X402Client; use with_rpc() or provide get_with_payment_override".to_string(),
+            });
+        };
+        self.get_with_payment_override(url, signer, network_passphrase, current_ledger)
+            .await
+    }
+
+    pub async fn get_with_payment_override(
         &self,
         url: &str,
         signer: &dyn Signer,
@@ -624,6 +665,18 @@ mod tests {
                 "{label}: no payment-bearing retry may be sent"
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_override_ledger_produces_error() {
+        let resource = MockResource::spawn(payment_required("stellar:testnet")).await;
+        let client = X402Client::new(Duration::from_secs(5)).expect("client");
+        let signer = TestSigner::from_seed([0x55; 32]);
+
+        let result = client
+            .get_with_payment_override(&resource.url, &signer, NETWORK, 1)
+            .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
